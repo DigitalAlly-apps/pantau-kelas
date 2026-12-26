@@ -53,6 +53,7 @@ Thumbs.db
 .vscode/launch.json
 
 # Build & cache
+.vite
 .cache
 .eslintcache
 .stylelintcache
