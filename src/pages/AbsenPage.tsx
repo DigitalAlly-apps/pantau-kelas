@@ -1,6 +1,6 @@
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, useRef } from 'react';
 import { useApp } from '@/context/AppContext';
-import { Search, CheckCircle, Pencil, ChevronDown, CalendarX, X, CalendarDays, BookOpen, AlertCircle, GraduationCap, Check, Info } from 'lucide-react';
+import { Search, CheckCircle, Pencil, CalendarX, X, CalendarDays, BookOpen, AlertCircle, GraduationCap, Info } from 'lucide-react';
 import type { AbsenRecord, PeriodeUjian } from '@/types';
 import { AbsensiKalender } from '@/components/AbsensiKalender';
 import { getSemesterFromDate } from '@/lib/exportUtils';
@@ -69,7 +69,6 @@ export function AbsenPage() {
     setJamUjian('');
     setLocalStatus({});
     setLocalKet({});
-    setExpandedId(null);
     setShowPreview(false);
     setEditingSession(false);
   };
@@ -79,8 +78,6 @@ export function AbsenPage() {
     localStorage.setItem('pk_reguler_subperiode', sub);
   };
   const [localKet, setLocalKet]       = useState<Record<string, string>>({});  // keterangan per siswa
-  const [expandedId, setExpandedId]   = useState<string | null>(null);         // siswa yang sedang buka keterangan
-  const [showPreview, setShowPreview] = useState(false);
   const [editingSession, setEditingSession] = useState(false); // true saat mode edit aktif (startEdit dipanggil)
   const [showLiburForm, setShowLiburForm] = useState(false);
   const [liburKet, setLiburKet] = useState('');
@@ -138,14 +135,27 @@ export function AbsenPage() {
 
   const students = useMemo(() => {
     if (!kelas) return [];
-    const withNoAbsen = (kelas.students || []).map((s, index) => ({
+    return (kelas.students || []).map((s, index) => ({
       ...s,
       noAbsen: index + 1,
     }));
-    if (!search.trim()) return withNoAbsen;
-    const q = search.toLowerCase();
-    return withNoAbsen.filter(s => s.name.toLowerCase().includes(q));
-  }, [kelas, search]);
+  }, [kelas]);
+
+  // Hasil pencarian cepat — dipakai panel di atas daftar, bukan memfilter daftar utama
+  const quickResults = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return [];
+    return students.filter(s => s.name.toLowerCase().includes(q)).slice(0, 6);
+  }, [students, search]);
+
+  const quickSearchRef = useRef<HTMLInputElement>(null);
+
+  // Tandai dari hasil pencarian, lalu bersihkan kotak & kembalikan fokus
+  const quickMark = (studentId: string, status: AbsenStatus) => {
+    toggleStatus(studentId, status);
+    setSearch('');
+    quickSearchRef.current?.focus();
+  };
 
   const getStatus = (studentId: string): AbsenStatus => {
     if (localStatus[studentId] !== undefined) return localStatus[studentId];
@@ -159,13 +169,9 @@ export function AbsenPage() {
 
   const toggleStatus = (studentId: string, status: AbsenStatus) => {
     setLocalStatus(prev => ({ ...prev, [studentId]: status }));
-    // Kalau balik ke Hadir, clear keterangan & collapse
+    // Kalau balik ke Hadir, clear keterangan
     if (status === 'H') {
       setLocalKet(prev => ({ ...prev, [studentId]: '' }));
-      setExpandedId(null);
-    } else {
-      // Auto expand keterangan saat pilih S/I/A
-      setExpandedId(studentId);
     }
   };
 
@@ -188,7 +194,6 @@ export function AbsenPage() {
     kelas?.students.forEach(s => { all[s.id] = 'H'; });
     setLocalStatus(all);
     setLocalKet({});
-    setExpandedId(null);
   };
 
   const handleSave = () => {
@@ -235,7 +240,6 @@ export function AbsenPage() {
     confirmDate(activeKelas, date, periode, mapelKey || undefined, jamKey || undefined);
     setLocalStatus({});
     setLocalKet({});
-    setExpandedId(null);
     setShowPreview(false);
     setEditingSession(false);
     showToast(isUjian ? `Absensi ${periode} (${mapelKey}) berhasil disimpan!` : `Absensi Harian (${subLabel}) berhasil disimpan!`);
@@ -252,7 +256,6 @@ export function AbsenPage() {
     setJamUjian('');
     setLocalStatus({});
     setLocalKet({});
-    setExpandedId(null);
     setShowPreview(false);
     setShowLiburForm(false);
     setLiburKet('');
@@ -281,7 +284,6 @@ export function AbsenPage() {
     unconfirmDate(activeKelas, date);
     setLocalStatus({});
     setLocalKet({});
-    setExpandedId(null);
     setShowPreview(false);
     setShowLiburForm(false);
     setLiburKet('');
@@ -666,13 +668,18 @@ export function AbsenPage() {
         </div>
       )}
 
-      {/* Search + Hadir Semua */}
+      {/* Kotak ketik cepat: ketik nama → tap status → kotak bersih sendiri */}
       <div className="flex gap-2">
         <div className="relative flex-1">
           <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-text-tertiary" />
-          <input type="text" placeholder="Cari nama siswa..."
-            value={search} onChange={e => setSearch(e.target.value)}
-            className="input-soft pl-10 w-full" />
+          <input
+            ref={quickSearchRef}
+            type="text"
+            placeholder="Cari nama siswa..."
+            value={search}
+            onChange={e => setSearch(e.target.value)}
+            className="input-soft pl-10 w-full"
+          />
         </div>
         <button onClick={markAllHadir}
           className="flex items-center gap-1.5 px-3.5 py-2 bg-accent-light text-primary rounded-xl text-xs font-semibold hover:bg-primary hover:text-white transition-all flex-shrink-0 min-h-[44px]">
@@ -680,12 +687,48 @@ export function AbsenPage() {
         </button>
       </div>
 
+      {/* Hasil pencarian cepat — tandai tanpa mengetik ulang */}
+      {search.trim() && (
+        <div className="overflow-hidden rounded-2xl border border-border bg-surface shadow-soft">
+          {quickResults.length === 0 ? (
+            <p className="px-4 py-4 text-center text-xs text-text-tertiary">
+              Siswa tidak ditemukan. Coba nama lain.
+            </p>
+          ) : quickResults.map(s => {
+            const status = getStatus(s.id);
+            return (
+              <div key={s.id} className="flex items-center justify-between gap-3 border-b border-border px-4 py-2.5 last:border-0">
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-[13px] font-medium text-foreground">{s.name}</p>
+                  <p className="text-[11px] text-text-tertiary">
+                    No. {s.noAbsen} · {statusLabel[status]}
+                  </p>
+                </div>
+                <div className="flex flex-shrink-0 items-center gap-1">
+                  {statuses.map(st => (
+                    <button
+                      key={st}
+                      onClick={() => quickMark(s.id, st)}
+                      aria-label={`Tandai ${s.name} ${statusLabel[st]}`}
+                      className={`h-11 w-11 min-h-[44px] min-w-[44px] rounded-xl text-[12px] font-bold transition-colors ${
+                        status === st ? statusColors[st] : 'bg-bg-2 text-text-tertiary hover:bg-bg-3'
+                      }`}
+                    >
+                      {st}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
       {/* Daftar Siswa */}
       <div className="bg-surface rounded-2xl shadow-soft overflow-hidden">
         {students.map((s, i) => {
           const status   = getStatus(s.id);
           const ket      = getKet(s.id);
-          const isOpen   = expandedId === s.id;
           const needsKet = status !== 'H';
           const suggestions = KETERANGAN_SUGGESTIONS[status] || [];
 
@@ -693,7 +736,7 @@ export function AbsenPage() {
             <div key={s.id}
               className={`${i < students.length - 1 ? 'border-b border-border' : ''}`}>
 
-              {/* Baris utama */}
+              {/* Baris utama — tap status langsung, tanpa panel expand */}
               <div className="flex items-center justify-between px-4 py-3 gap-3">
                 {/* Nama & Nomor Absen */}
                 <div className="flex-1 min-w-0">
@@ -703,79 +746,47 @@ export function AbsenPage() {
                     </span>
                     <p className="text-[13px] font-medium text-foreground truncate">{s.name}</p>
                   </div>
-                  {/* Tampilkan keterangan singkat kalau ada */}
-                  {ket && !isOpen && (
-                    <p className="text-[11px] text-text-tertiary truncate mt-0.5 italic ml-7">"{ket}"</p>
-                  )}
                 </div>
 
-                {status === 'H' ? (
-                  <button
-                    onClick={() => { toggleStatus(s.id, 'A'); setExpandedId(s.id); }}
-                    className="rounded-xl border border-border bg-bg-2 px-3 py-2 text-[11px] sm:text-xs font-bold text-text-secondary min-h-[44px] flex items-center justify-center active:scale-95"
-                  >
-                    Tandai tidak hadir
-                  </button>
-                ) : (
-                  <button
-                    onClick={() => setExpandedId(isOpen ? null : s.id)}
-                    className={`rounded-xl px-3 py-2 text-[11px] sm:text-xs font-bold min-h-[44px] flex items-center justify-center active:scale-95 ${statusColors[status]}`}
-                  >
-                    {statusLabel[status]}
-                  </button>
-                )}
-
-                {/* Tombol expand keterangan — hanya muncul kalau S/I/A */}
-                {needsKet && (
-                  <button
-                    onClick={() => setExpandedId(isOpen ? null : s.id)}
-                    className={`flex-shrink-0 w-11 h-11 min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center transition-all ${
-                      isOpen ? 'bg-bg-3 text-text-secondary' : 'bg-bg-2 text-text-tertiary hover:bg-bg-3'
-                    }`}
-                    title="Tambah keterangan"
-                    aria-label="Tambah keterangan"
-                  >
-                    <ChevronDown className={`w-4 h-4 transition-transform ${isOpen ? 'rotate-180' : ''}`} />
-                  </button>
-                )}
+                {/* Tombol status langsung — S/I/A bisa satu tap */}
+                <div className="flex flex-shrink-0 items-center gap-1">
+                  {statuses.map(st => (
+                    <button
+                      key={st}
+                      onClick={() => toggleStatus(s.id, st)}
+                      aria-label={`Tandai ${s.name} ${statusLabel[st]}`}
+                      aria-pressed={status === st}
+                      className={`h-11 w-11 min-h-[44px] min-w-[44px] rounded-xl text-[12px] font-bold transition-colors ${
+                        status === st ? statusColors[st] : 'bg-bg-2 text-text-tertiary hover:bg-bg-3'
+                      }`}
+                    >
+                      {st}
+                    </button>
+                  ))}
+                </div>
               </div>
 
-              {/* Panel keterangan — slide down */}
-              {needsKet && isOpen && (
-                <div className="px-4 pb-3 flex flex-col gap-2 bg-bg-2 border-t border-border">
-                  <div className="grid grid-cols-4 gap-1 pt-2">
-                    {statuses.map(st => (
-                      <button
-                        key={st}
-                        onClick={() => toggleStatus(s.id, st)}
-                        className={`rounded-lg py-2 text-[10px] font-bold min-h-[44px] flex items-center justify-center ${status === st ? statusColors[st] : 'bg-surface text-text-tertiary'}`}
-                      >
-                        {statusLabel[st]}
-                      </button>
-                    ))}
-                  </div>
-                  <label className="label-upper pt-2 block">
-                    Keterangan {statusLabel[status]}
+              {/* Keterangan inline — opsional, hanya saat S/I/A */}
+              {needsKet && (
+                <div className="flex flex-col gap-2 px-4 pb-3">
+                  <label htmlFor={`ket-${s.id}`} className="text-[11px] text-text-tertiary">
+                    Keterangan {statusLabel[status]} <span className="font-normal">(opsional)</span>
                   </label>
-
-                  {/* Input teks bebas */}
                   <input
+                    id={`ket-${s.id}`}
                     type="text"
                     value={ket}
                     onChange={e => setLocalKet(prev => ({ ...prev, [s.id]: e.target.value }))}
                     placeholder={`Contoh: ${suggestions[0] || 'Tulis keterangan...'}`}
                     className="input-soft text-[13px]"
-                    autoFocus
                   />
-
-                  {/* Saran cepat */}
                   {suggestions.length > 0 && (
                     <div className="flex flex-wrap gap-1.5">
                       {suggestions.map(sug => (
                         <button
                           key={sug}
                           onClick={() => setLocalKet(prev => ({ ...prev, [s.id]: sug }))}
-                          className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-all ${
+                          className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-colors min-h-[36px] ${
                             ket === sug
                               ? 'bg-primary text-primary-foreground border-primary'
                               : 'bg-surface border-border text-text-secondary hover:border-primary hover:text-primary'
@@ -793,71 +804,29 @@ export function AbsenPage() {
         })}
       </div>
 
-      {/* Preview & Simpan */}
-      {!showPreview ? (
-        <button onClick={() => setShowPreview(true)} className="btn-soft btn-primary-soft w-full py-3">
-          {isEditMode
-            ? `Edit & Simpan ${isUjian ? `Ujian ${periode}` : `Absensi (${regulerSubPeriode === 'pra_uts' ? 'Reguler UTS' : 'Reguler UAS'})`}`
-            : `Pratinjau & Simpan ${isUjian ? `Ujian ${periode}` : `Absensi (${regulerSubPeriode === 'pra_uts' ? 'Reguler UTS' : 'Reguler UAS'})`}`}
-        </button>
-      ) : (
-        <div className="flex flex-col gap-3">
-          <div className="rounded-xl bg-bg-2 p-3 flex items-center justify-between gap-2 text-xs">
-            <div>
-              <p className="font-bold text-foreground">
-                Pratinjau — {isUjian ? `Ujian ${periode}` : `Absensi Reguler (${regulerSubPeriode === 'pra_uts' ? 'Periode UTS' : 'Periode UAS'})`}
-              </p>
-              <p className="text-[11px] text-text-secondary">
-                {date} · {semInfo.label}{mataPelajaran ? ` · ${mataPelajaran}` : ''}{jamUjian ? ` (${jamUjian})` : ''}
-              </p>
-            </div>
-            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-primary/10 text-primary">
-              Target: {isUjian ? periode : (regulerSubPeriode === 'pra_uts' ? 'Rapor UTS & 1 Sem' : 'Rapor UAS & 1 Sem')}
-            </span>
+      {/* Ringkasan inline + Simpan satu langkah */}
+      <div className="flex flex-col gap-3">
+        <div className="flex items-center justify-between gap-2 rounded-xl bg-bg-2 p-3 text-xs">
+          <div className="min-w-0">
+            <p className="font-bold text-foreground">
+              {attendanceSummary.A + attendanceSummary.S + attendanceSummary.I === 0
+                ? 'Semua siswa hadir'
+                : `${attendanceSummary.A + attendanceSummary.S + attendanceSummary.I} siswa tidak hadir`}
+            </p>
+            <p className="text-[11px] text-text-secondary">
+              {date} · {semInfo.label}{mataPelajaran ? ` · ${mataPelajaran}` : ''}{jamUjian ? ` (${jamUjian})` : ''}
+            </p>
           </div>
-
-          <div className="bg-surface rounded-2xl shadow-soft overflow-hidden">
-            {kelas?.students.map((s, i, arr) => {
-              const st  = getStatus(s.id);
-              const ket = getKet(s.id);
-              if (st === 'H') return null;
-              return (
-                <div key={s.id}
-                  className={`flex justify-between items-start px-4 py-3 gap-3 ${i < arr.length - 1 ? 'border-b border-border' : ''}`}>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="flex-shrink-0 text-[10px] font-mono font-bold text-text-tertiary bg-bg-2 px-1 rounded border border-border/50">
-                        {i + 1}
-                      </span>
-                      <p className="text-[13px] font-medium truncate">{s.name}</p>
-                    </div>
-                    {ket && <p className="text-[11px] text-text-tertiary italic mt-0.5 ml-6">"{ket}"</p>}
-                  </div>
-                  <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-md flex-shrink-0 ${
-                    st === 'S' ? 'bg-semantic-blue-light text-semantic-blue' :
-                    st === 'I' ? 'bg-semantic-yellow-light text-semantic-yellow' :
-                    'bg-semantic-red-light text-semantic-red'
-                  }`}>
-                    {statusLabel[st]}
-                  </span>
-                </div>
-              );
-            })}
-            {kelas?.students.every(s => getStatus(s.id) === 'H') && (
-              <div className="px-4 py-4 flex items-center justify-center gap-1.5 text-sm text-text-tertiary">
-                <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                <span>Semua siswa hadir</span>
-              </div>
-            )}
-          </div>
-          <div className="flex gap-3">
-            <button onClick={() => setShowPreview(false)} className="btn-soft btn-secondary-soft flex-1 py-3">Batal</button>
-            <button onClick={handleSave} className="btn-soft btn-primary-soft flex-1 py-3">
-              {isUjian ? `Simpan Ujian ${periode}` : `Simpan Absensi (${regulerSubPeriode === 'pra_uts' ? 'Reguler UTS' : 'Reguler UAS'})`}
-            </button>
-          </div>
+          <span className="flex-shrink-0 rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-bold text-primary">
+            {isUjian ? periode : (regulerSubPeriode === 'pra_uts' ? 'Rapor UTS & 1 Sem' : 'Rapor UAS & 1 Sem')}
+          </span>
         </div>
-      )}
+        <button onClick={handleSave} className="btn-soft btn-primary-soft w-full py-3">
+          {isEditMode
+            ? `Simpan Perubahan ${isUjian ? `Ujian ${periode}` : 'Absensi'}`
+            : `Simpan ${isUjian ? `Ujian ${periode}` : `Absensi (${regulerSubPeriode === 'pra_uts' ? 'Reguler UTS' : 'Reguler UAS'})`}`}
+        </button>
+      </div>
         </>
       )}
     </div>
